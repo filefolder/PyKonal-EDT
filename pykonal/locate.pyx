@@ -1428,8 +1428,23 @@ cdef class EQLocator(object):
                 if nf > 4:
                     r = obs[finite] - tt[finite]
                     r = r - np.median(r)      # remove origin time (robust)
-                    self.cy_variance_floor = max(
-                        saved_floor, float(np.sum(r * r) / (nf - 4)))
+                    # Outliers must not set the floor: one 2 s pick among
+                    # eight raised it ~40x. Each residual is measured in
+                    # its own assumed error (pick error and alpha *
+                    # traveltime), so far stations' legitimately larger
+                    # residuals are not mistaken for outliers. Trim
+                    # beyond 3 robust sigmas (MAD x 1.4826), and never
+                    # closer than 3 assumed sigmas.
+                    sig = np.asarray(self.cy_sigma)[finite]
+                    s_i = np.sqrt(sig * sig + (self.cy_alpha * tt[finite]) ** 2)
+                    z = r / s_i
+                    s_rob = 1.4826 * float(np.median(np.abs(z)))
+                    keep = np.abs(z) <= 3.0 * max(s_rob, 1.0)
+                    nk = int(keep.sum())
+                    if nk > 4:
+                        self.cy_variance_floor = max(
+                            saved_floor,
+                            float(np.sum(r[keep] ** 2) / (nk - 4)))
             return self._sample_posterior(
                 hypocenter, delta, nsamples, nscatter, seed, exponent,
                 proposal, inflate, rounds, center, search_delta, include_time,

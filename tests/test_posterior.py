@@ -114,3 +114,18 @@ def test_too_small_box_is_flagged(loc, event):
     tiny = np.array([0.3, 0.3 / soln[0], 0.3 / (soln[0] * np.sin(soln[1]))])
     post = loc.sample_posterior(soln[:3], tiny, nsamples=1024, seed=1)
     assert post["box_limited"]
+
+
+def test_one_outlier_does_not_inflate_the_uncertainty(sph_net, relocate_sph):
+    """The a-posteriori variance floor is estimated from the residuals; one
+    bad pick used to dominate it (a 2 s outlier among 0.02 s picks widened
+    the reported region ~10x while the location itself was unaffected)."""
+    true = sph_net.point(north_km=5.0, east_km=-4.0, depth_km=14.0)
+    settings = {"default_pick_error": 0.02, "alpha": 0.002, "outlier_cutoff_s": 0}
+    clean = sph_net.arrivals(true, sigma=0.02, alpha=0.002, seed=3)
+    bad = dict(clean)
+    bad[("XX", "S6", "P")] += 2.0
+    a = relocate_sph(clean, settings).posterior["covariance_km"]
+    b = relocate_sph(bad, settings).posterior["covariance_km"]
+    ratio = np.sqrt(np.diag(b) / np.diag(a))
+    assert np.all(ratio < 1.6), ratio
