@@ -774,26 +774,24 @@ class PointSourceSolver(EikonalSolver):
         super(PointSourceSolver, self).solve(max_traveltime=max_traveltime)
         return True
 
-    def trace_ray(self, end):
+    def trace_ray(self, end, spacing=None):
         """
-        trace_ray(self, end)
+        trace_ray(self, end, spacing=None)
 
-        Trace the ray from the source to *end*, like
-        self.traveltime.trace_ray(), but starting at the source itself.
+        Trace the ray from the source to *end*, starting exactly at the
+        source and ending exactly at *end*, with equally spaced points.
 
-        The traced path stops where the interpolated traveltime stops
-        decreasing, within about half a node of the source, because the
-        grid cannot resolve the cone of traveltimes around a point. The
-        source position is known here, so it is put at the start of the
-        ray: over that last part of a node a straight segment is accurate.
+        The traced path stops within about half a node of the source (the
+        grid cannot resolve the cone of traveltimes around a point); the
+        source is joined to it by a straight segment, accurate over that
+        distance. The path is then resampled to equal steps of at most
+        *spacing* (default: the traveltime grid's step_size) along it.
+        See ScalarField3D.trace_ray.
         """
-        ray = self.traveltime.trace_ray(np.asarray(end, dtype=np.float64))
-        if ray is None:
-            return None
-        src = np.asarray(self.src_loc, dtype=ray.dtype)
-        if np.allclose(ray[0], src):
-            return ray
-        return np.vstack([src[None, :], ray])
+        return self.traveltime.trace_ray(
+            np.asarray(end, dtype=np.float64),
+            start=np.asarray(self.src_loc, dtype=np.float64),
+            spacing=self.traveltime.step_size if spacing is None else spacing)
 
 
 cdef inline bint stencil(

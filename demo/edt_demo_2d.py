@@ -301,10 +301,10 @@ class Demo:
         out = dict(event=ev, used=used, arrivals=arrivals, rays={}, ok=False,
                    grid=self.locator_section())
         for i in used:
-            # the trace stops within about half a node of the station;
-            # finish it with a straight segment to the station itself
-            ray = self.truth.fields[i].trace_ray(ev)
-            out["rays"][i] = np.vstack([[c["stations"][i], 0.0, 0.0], ray])
+            # start exactly at the station (the trace itself stops within
+            # about half a node of it)
+            out["rays"][i] = self.truth.fields[i].trace_ray(
+                ev, start=np.array([c["stations"][i], 0.0, 0.0]))
 
         if len(used) < 3:
             out["message"] = "switch on at least 3 stations"

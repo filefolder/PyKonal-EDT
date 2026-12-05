@@ -47,7 +47,9 @@ cdef class ScalarField3D(Field3D):
     )
     cpdef np.ndarray[constants.REAL_t, ndim=2] trace_ray(
         ScalarField3D self,
-        constants.REAL_t[:] end
+        constants.REAL_t[:] end,
+        object start=*,
+        object spacing=*
     )
     cpdef constants.REAL_t value(
         ScalarField3D self,

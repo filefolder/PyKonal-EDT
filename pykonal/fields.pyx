@@ -439,6 +439,138 @@ cdef class Field3D(object):
 
 
 
+@cython.wraparound(True)
+def _path_lengths(path, coord_sys):
+    """Length of each segment of a path, in the grid's length units (km for
+    spherical (r, theta, phi) paths, using the metric at the segment's
+    midpoint)."""
+    path = np.asarray(path, dtype=np.float64)
+    d = np.diff(path, axis=0)
+    if coord_sys == "spherical":
+        mid = 0.5 * (path[1:] + path[:-1])
+        d = np.stack([d[:, 0], mid[:, 0] * d[:, 1],
+                      mid[:, 0] * np.sin(mid[:, 1]) * d[:, 2]], axis=1)
+    return np.sqrt(np.sum(d * d, axis=1))
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+cdef Py_ssize_t _chord_walk(double[:, ::1] P, double h, Py_ssize_t nsteps,
+                            double[:, ::1] out) nogil:
+    """
+    Walk along the polyline P (cartesian, km) from P[0], placing each new
+    point exactly h (straight-line) from the previous one, on the polyline,
+    for up to nsteps steps. Points go to out[0..]; returns how many were
+    placed (including P[0]); fewer than nsteps + 1 when the polyline ends.
+    """
+    cdef Py_ssize_t m = P.shape[0], k = 0, step, a
+    cdef double cx, cy, cz, ax, ay, az, bx, by, bz, dx, dy, dz
+    cdef double fx, fy, fz, A, B, C, disc, t, tpos = 0.0
+    out[0, 0] = P[0, 0]; out[0, 1] = P[0, 1]; out[0, 2] = P[0, 2]
+    cx, cy, cz = P[0, 0], P[0, 1], P[0, 2]
+    for step in range(1, nsteps + 1):
+        while k < m - 1:
+            # current position on segment k is P[k] + tpos (P[k+1] - P[k])
+            ax = P[k, 0] + tpos * (P[k + 1, 0] - P[k, 0])
+            ay = P[k, 1] + tpos * (P[k + 1, 1] - P[k, 1])
+            az = P[k, 2] + tpos * (P[k + 1, 2] - P[k, 2])
+            bx, by, bz = P[k + 1, 0], P[k + 1, 1], P[k + 1, 2]
+            if (bx - cx) ** 2 + (by - cy) ** 2 + (bz - cz) ** 2 >= h * h:
+                # the sphere of radius h about c crosses A->B once
+                dx, dy, dz = bx - ax, by - ay, bz - az
+                fx, fy, fz = ax - cx, ay - cy, az - cz
+                A = dx * dx + dy * dy + dz * dz
+                B = 2.0 * (fx * dx + fy * dy + fz * dz)
+                C = fx * fx + fy * fy + fz * fz - h * h
+                disc = B * B - 4.0 * A * C
+                if disc < 0.0:
+                    disc = 0.0
+                t = (-B + sqrt(disc)) / (2.0 * A) if A > 0.0 else 1.0
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+                cx, cy, cz = ax + t * dx, ay + t * dy, az + t * dz
+                tpos = tpos + t * (1.0 - tpos)
+                break
+            k += 1
+            tpos = 0.0
+        else:
+            return step
+        out[step, 0] = cx; out[step, 1] = cy; out[step, 2] = cz
+    return nsteps + 1
+
+
+def _sph_to_xyz(p):
+    r, th, ph = p[:, 0], p[:, 1], p[:, 2]
+    return np.stack([r * np.sin(th) * np.cos(ph), r * np.sin(th) * np.sin(ph),
+                     r * np.cos(th)], axis=1)
+
+
+def _xyz_to_sph(x, phi_ref):
+    r = np.sqrt(np.sum(x * x, axis=1))
+    th = np.arccos(np.clip(x[:, 2] / r, -1.0, 1.0))
+    ph = np.arctan2(x[:, 1], x[:, 0])
+    # keep phi on the branch of the input path (grids may use [0, 2 pi))
+    ph = phi_ref + np.mod(ph - phi_ref + np.pi, 2 * np.pi) - np.pi
+    return np.stack([r, th, ph], axis=1)
+
+
+@cython.wraparound(True)
+def resample_path(path, coord_sys, spacing):
+    """
+    Resample a ray path to equally spaced points.
+
+    Consecutive points are exactly the same straight-line distance apart,
+    the largest such distance not exceeding *spacing* (grid length units;
+    km for spherical grids), and every point lies on the original path, so
+    its shape is unchanged. The first and last points are kept exactly.
+    Spherical paths are resampled in cartesian km and returned as
+    (r, theta, phi).
+    """
+    if not spacing > 0:
+        raise ValueError(f"spacing must be > 0, got {spacing}")
+    path = np.asarray(path, dtype=np.float64)
+    spherical = coord_sys == "spherical"
+    P = _sph_to_xyz(path) if spherical else path.copy()
+    keep = np.concatenate([[True], np.linalg.norm(np.diff(P, axis=0), axis=1) > 0])
+    P, path = np.ascontiguousarray(P[keep]), path[keep]
+    if len(P) < 2:
+        return path
+    end = P[-1].copy()
+    arc = float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1)))
+    n = max(1, int(np.ceil(arc / spacing - 1e-9)))
+    out = np.empty((n + 1, 3))
+    if n == 1:
+        out[0], out[1] = P[0], end
+    else:
+        # g(h) = |end - p_(n-1)| - h: positive for small h, negative (or the
+        # path runs out) for large; bisect for the h that lands on the end
+        lo, hi = 0.25 * arc / n, arc / n
+        for _ in range(60):
+            h = 0.5 * (lo + hi)
+            got = _chord_walk(P, h, n - 1, out)
+            if got < n:
+                hi = h
+                continue
+            g = np.linalg.norm(end - out[n - 1]) - h
+            if g > 0:
+                lo = h
+            else:
+                hi = h
+            if hi - lo < 1e-12 * arc:
+                break
+        h = lo
+        _chord_walk(P, h, n - 1, out)
+        out[n] = end
+    out[0] = P[0]
+    if spherical:
+        res = _xyz_to_sph(out, path[0, 2])
+        res[0], res[-1] = path[0], path[-1]
+        return res
+    return out
+
+
 cdef class ScalarField3D(Field3D):
     """
     Class for representing 3D scalar fields.
@@ -532,9 +664,11 @@ cdef class ScalarField3D(Field3D):
 
     cpdef np.ndarray[constants.REAL_t, ndim=2] trace_ray(
             ScalarField3D self,
-            constants.REAL_t[:] end):
+            constants.REAL_t[:] end,
+            object start=None,
+            object spacing=None):
         """
-        trace_ray(self, end)
+        trace_ray(self, end, start=None, spacing=None)
 
         Trace the ray ending at *end* (given in the
         same coordinate system as self.coord_sys.)
@@ -544,15 +678,31 @@ cdef class ScalarField3D(Field3D):
         descent. The resulting ray is reversed before being returned,
         so it is in the normal forward-time orientation.
 
-        :param end: Coordinates of the ray's end point.
+        The trace stops where the interpolated traveltime stops
+        decreasing, which near a point source is within about half a
+        node of it: the grid cannot resolve the cone of traveltimes
+        there. For tomography pass the source position as *start* and a
+        *spacing*:
+
+        :param end: Coordinates of the ray's end point (kept exactly).
         :type end: numpy.ndarray(shape=(3,), dtype=numpy.float)
+        :param start: Optional coordinates of the field's source (the
+            station). The ray is joined to it by a straight segment,
+            accurate over that last part of a node, so the ray starts
+            exactly there.
+        :type start: numpy.ndarray(shape=(3,)) or None
+        :param spacing: Optional point spacing, in the grid's length
+            units (km for spherical grids). The path is resampled to equal
+            steps of at most this length along it, both ends kept exactly;
+            its shape is unchanged. self.step_size is the tracer's own.
+        :type spacing: float or None
 
         :return: The ray path ending at *end*.
         :rtype:  numpy.ndarray(shape=(N,3), dtype=numpy.float)
         """
 
         cdef cpp_vector[constants.REAL_t]         ray
-        cdef constants.REAL_t                     norm, step_size, value, value_1back
+        cdef constants.REAL_t                     norm, step_size, value, value_1back, moved
         cdef constants.REAL_t[3]                  gg, pt_local
         cdef constants.REAL_t[:]                  point
         cdef Py_ssize_t                           idx
@@ -609,6 +759,23 @@ cdef class ScalarField3D(Field3D):
                         pt_local[idx] = self.cy_min_coords[idx]
                     elif pt_local[idx] > self.cy_max_coords[idx]:
                         pt_local[idx] = self.cy_max_coords[idx]
+            # Distance actually moved, in the grid's length units. Pressed
+            # against a face with the gradient nearly normal to it (right
+            # beside a surface station), clamped steps barely move while the
+            # traveltime still creeps down, piling up near-zero steps that
+            # count as path that is not there. Stop instead, as when the
+            # traveltime stops decreasing.
+            if is_spherical:
+                moved = sqrt(
+                    (pt_local[0] - point[0]) ** 2
+                    + (point[0] * (pt_local[1] - point[1])) ** 2
+                    + (point[0] * sin(point[1]) * (pt_local[2] - point[2])) ** 2)
+            else:
+                moved = sqrt((pt_local[0] - point[0]) ** 2
+                             + (pt_local[1] - point[1]) ** 2
+                             + (pt_local[2] - point[2]) ** 2)
+            if moved < 0.1 * step_size:
+                break
             for idx in range(3):
                 ray.push_back(pt_local[idx])   # all writes
 
@@ -617,7 +784,16 @@ cdef class ScalarField3D(Field3D):
 
         ray_np = np.empty(ray.size(), dtype=constants.DTYPE_REAL)
         memcpy(&ray_np[0], ray.data(), ray.size() * sizeof(constants.REAL_t))
-        return np.flipud(ray_np.reshape(-1,3))
+        path = np.flipud(ray_np.reshape(-1,3))
+        if start is not None:
+            start_np = np.asarray(start, dtype=constants.DTYPE_REAL).reshape(1, 3)
+            if _path_lengths(np.vstack([start_np, path[:1]]), coord_sys)[0] > 0:
+                path = np.vstack([start_np, path])
+            else:
+                path[0] = start_np[0]
+        if spacing is not None:
+            path = resample_path(path, coord_sys, float(spacing))
+        return path
 
 
     @cython.initializedcheck(False)
