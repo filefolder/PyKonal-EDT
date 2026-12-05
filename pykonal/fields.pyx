@@ -599,9 +599,18 @@ cdef class ScalarField3D(Field3D):
                 # meridional instead of azimuthally exploding
                 gg[2] /= point[0] * max(sin(point[1]), 1e-3)
             for idx in range(3):
-                pt_local[idx] = point[idx]      # all reads, before anything moves
+                pt_local[idx] = point[idx] - step_size * gg[idx]   # all reads, before anything moves
+                # Keep the step inside the grid: a ray heading for a source
+                # on a grid face (every surface station) would otherwise
+                # step outside, read NaN and stop short of it. Clamped, it
+                # slides along the face. Periodic and null axes are free.
+                if not (self.cy_iax_isperiodic[idx] or self.cy_iax_isnull[idx]):
+                    if pt_local[idx] < self.cy_min_coords[idx]:
+                        pt_local[idx] = self.cy_min_coords[idx]
+                    elif pt_local[idx] > self.cy_max_coords[idx]:
+                        pt_local[idx] = self.cy_max_coords[idx]
             for idx in range(3):
-                ray.push_back(pt_local[idx] - step_size * gg[idx])   # all writes
+                ray.push_back(pt_local[idx])   # all writes
 
         if ray.size() < 4:
             return None  # degenerate    

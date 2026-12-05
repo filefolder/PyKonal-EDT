@@ -680,6 +680,14 @@ class PointSourceSolver(EikonalSolver):
                 "node with a finite traveltime, so the far-field solve has "
                 "nowhere to start. Is the source inside the velocity model?")
         self.tt.values[(idxs[:,0], idxs[:,1], idxs[:,2])] = tt[good]
+        # Far-field nodes closer to the source than the near field's first
+        # radius (drho) -- a source on or next to a node -- are not covered
+        # by it: give them distance / velocity at the source directly.
+        close = nodes[..., 0] < self.near_field.vv.min_coords[0]
+        if np.any(close):
+            v_src = float(self.vv.value(np.asarray(self.src_loc, dtype=np.float64)))
+            if np.isfinite(v_src) and v_src > 0:
+                self.tt.values[close] = nodes[..., 0][close] / v_src
         return True
 
     def interpolate_far_field_velocity_onto_near_field(self) -> bool:
@@ -720,21 +728,25 @@ class PointSourceSolver(EikonalSolver):
             pmin = self.vv.min_coords[2]
             nodes[..., 2] = pmin + np.mod(nodes[..., 2] - pmin, 2 * np.pi)
 
-        # Find the indices of the near-field grid nodes that are inside
-        # the far-field grid.
-        bool_idx = True
+        # Near-field nodes outside the far-field grid take the velocity at
+        # the nearest point inside it (coordinates clamped onto the grid).
+        # A source on a grid face -- every surface station -- otherwise has
+        # half its near field without velocity, and the far-field nodes
+        # lying on that face sit at the edge of the NaN half: interpolation
+        # leaves them NaN, they are never seeded from the source, and the
+        # far-field solve later fills them from the row below. At the
+        # station itself that gave ~one node's traveltime instead of 0.
+        # The copied velocity is the face's own, so no path through the
+        # outside region is faster than one along the face.
         for iax in range(3):
-            bool_idx = bool_idx &(
-                 (self.vv.iax_isnull[iax])
-                |(self.vv.iax_isperiodic[iax])
-                |(
-                     (nodes[...,iax] >= self.vv.min_coords[iax])
-                    &(nodes[...,iax] <= self.vv.max_coords[iax])
-                )
-            )
-        idxs = np.nonzero(bool_idx)
+            if self.vv.iax_isnull[iax] or self.vv.iax_isperiodic[iax]:
+                continue
+            nodes[..., iax] = np.clip(nodes[..., iax],
+                                      self.vv.min_coords[iax],
+                                      self.vv.max_coords[iax])
         # Sample the far-field velocity model on the near-field nodes.
-        self.near_field.vv.values[idxs] = self.vv.resample(nodes[idxs].reshape(-1, 3))
+        self.near_field.vv.values[...] = self.vv.resample(
+            nodes.reshape(-1, 3)).reshape(self.near_field.vv.values.shape)
         return True
 
     def solve(self, max_traveltime=np.inf):
@@ -761,6 +773,27 @@ class PointSourceSolver(EikonalSolver):
         # Propagate the wavefront through the far field.
         super(PointSourceSolver, self).solve(max_traveltime=max_traveltime)
         return True
+
+    def trace_ray(self, end):
+        """
+        trace_ray(self, end)
+
+        Trace the ray from the source to *end*, like
+        self.traveltime.trace_ray(), but starting at the source itself.
+
+        The traced path stops where the interpolated traveltime stops
+        decreasing, within about half a node of the source, because the
+        grid cannot resolve the cone of traveltimes around a point. The
+        source position is known here, so it is put at the start of the
+        ray: over that last part of a node a straight segment is accurate.
+        """
+        ray = self.traveltime.trace_ray(np.asarray(end, dtype=np.float64))
+        if ray is None:
+            return None
+        src = np.asarray(self.src_loc, dtype=ray.dtype)
+        if np.allclose(ray[0], src):
+            return ray
+        return np.vstack([src[None, :], ray])
 
 
 cdef inline bint stencil(
