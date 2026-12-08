@@ -544,8 +544,37 @@ cdef class EQLocator(object):
         )
         self.cy_tt_work   = np.empty(n, dtype=np.float64)
         self.cy_ot_work   = np.empty(n, dtype=np.float64)
+        self.cy_tt_ref    = np.full(n, NAN, dtype=np.float64)
 
         return True
+
+    def _set_variance_reference(self, hypo_xyz):
+        """
+        Fix the traveltimes the alpha (model-error) variance term uses,
+        s^2 = pick_error^2 + (alpha * tt)^2, at hypo_xyz -- the search's
+        starting point -- for every likelihood evaluation that follows.
+
+        If s^2 is instead evaluated at each trial point, the likelihood
+        depends on position through the variances themselves, not only
+        through the residuals: the 1/sqrt(v) normalization favours points
+        with shorter traveltimes, and the misfit term exp(-r^2/2v) favours
+        longer ones once picks are noisy. Either biases the location (by
+        ~0.5-1 km in depth on a surface array, even for perfect picks).
+        Over a search box a few km across, the variances barely change, so
+        holding them at the start removes the bias without changing the
+        weighting. Arrivals with no traveltime there fall back to the trial
+        point's.
+        """
+        if self.cy_keys is None:
+            self._prepare_workspace()
+        n = len(self.cy_keys)
+        self.cy_tt_ref = np.full(n, NAN, dtype=np.float64)
+        if n == 0:
+            return
+        self._fill_traveltimes(np.ascontiguousarray(hypo_xyz[:3], dtype=np.float64))
+        ref = np.asarray(self.cy_tt_work, dtype=np.float64).copy()
+        ref[~np.isfinite(ref)] = NAN
+        self.cy_tt_ref = ref
 
 
     cdef int _fill_traveltimes(EQLocator self, constants.REAL_t[:] hypo_xyz):
@@ -609,6 +638,9 @@ cdef class EQLocator(object):
             p_ab  = exp(-0.5 * r_ab^2 / v_ab) / sqrt(v_ab)
             L     = sum_ab p_ab
 
+        tt in s^2 is taken at the search's starting point when locate() has
+        set it (see _set_variance_reference), not at the trial point.
+
         and the returned log-likelihood is
 
             N * log(L / n_pairs)  +  ot_var_weight
@@ -639,7 +671,7 @@ cdef class EQLocator(object):
         that grows with the reading count.
         """
         cdef int    ia, ib, n, npairs = 0, nvalid = 0
-        cdef constants.REAL_t tta, ttb, r, va, vb, vv, vi, prob
+        cdef constants.REAL_t tta, ttb, tv, r, va, vb, vv, vi, prob
         cdef constants.REAL_t stack = 0.0
         cdef constants.REAL_t ot_i, ot_w
         cdef constants.REAL_t ot_sum = 0.0, ot_2_sum = 0.0, ot_wsum = 0.0
@@ -663,14 +695,20 @@ cdef class EQLocator(object):
             tta = self.cy_tt_work[ia]
             if isinf(tta):
                 continue
-            va = self.cy_sigma[ia]*self.cy_sigma[ia] + alpha_sq*tta*tta
+            tv = self.cy_tt_ref[ia]
+            if isnan(tv):
+                tv = tta
+            va = self.cy_sigma[ia]*self.cy_sigma[ia] + alpha_sq*tv*tv
             if va < self.cy_variance_floor:
                 va = self.cy_variance_floor
             for ib in range(ia + 1, n):
                 ttb = self.cy_tt_work[ib]
                 if isinf(ttb):
                     continue
-                vb = self.cy_sigma[ib]*self.cy_sigma[ib] + alpha_sq*ttb*ttb
+                tv = self.cy_tt_ref[ib]
+                if isnan(tv):
+                    tv = ttb
+                vb = self.cy_sigma[ib]*self.cy_sigma[ib] + alpha_sq*tv*tv
                 if vb < self.cy_variance_floor:
                     vb = self.cy_variance_floor
                 vv = va + vb
@@ -712,7 +750,10 @@ cdef class EQLocator(object):
                 tta = self.cy_tt_work[ia]
                 if isinf(tta):
                     continue
-                vi = self.cy_sigma[ia]*self.cy_sigma[ia] + alpha_sq*tta*tta
+                tv = self.cy_tt_ref[ia]
+                if isnan(tv):
+                    tv = tta
+                vi = self.cy_sigma[ia]*self.cy_sigma[ia] + alpha_sq*tv*tv
                 if vi < self.cy_variance_floor:
                     vi = self.cy_variance_floor
                 sig2_sum += vi
@@ -788,7 +829,9 @@ cdef class EQLocator(object):
         obs = np.asarray(self.cy_obs)[valid]
         sig = np.asarray(self.cy_sigma)[valid]
 
-        sig2 = np.maximum(sig * sig + alpha_sq * tt * tt, self.cy_variance_floor)
+        ref = np.asarray(self.cy_tt_ref)[valid]
+        tv = np.where(np.isfinite(ref), ref, tt)
+        sig2 = np.maximum(sig * sig + alpha_sq * tv * tv, self.cy_variance_floor)
         vv = sig2[:, None] + sig2[None, :]
         r = (obs[:, None] - obs[None, :]) - (tt[:, None] - tt[None, :])
         prob = np.exp(-0.5 * (r * r) / vv) / np.sqrt(vv)
@@ -932,6 +975,7 @@ cdef class EQLocator(object):
         )
 
         if method == "edt":
+            self._set_variance_reference(initial)
             return self._locate_edt(initial, min_coords, max_coords)
 
 

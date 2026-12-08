@@ -29,6 +29,7 @@ cdef class EQLocator(object):
     cdef list                    cy_tt_fields
     cdef constants.REAL_t[:]     cy_obs
     cdef constants.REAL_t[:]     cy_sigma
+    cdef constants.REAL_t[:]     cy_tt_ref     # traveltimes for the alpha variance term (NaN: use the trial point's)
     cdef constants.REAL_t[:]     cy_tt_work
     cdef constants.REAL_t[:]     cy_ot_work
     cdef object                  cy_edge_axes
