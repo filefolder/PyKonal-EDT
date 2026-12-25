@@ -169,7 +169,7 @@ def _minimize_neldermead(func, x0, args=(), callback=None,
                              "is greater than an upper bound.")
         if np.any(lower_bound > x0) or np.any(x0 > upper_bound):
             warnings.warn("Initial guess is not within the specified bounds",
-                          OptimizeWarning, stacklevel=3)
+                          RuntimeWarning, stacklevel=3)
 
     if bounds is not None:
         x0 = np.clip(x0, lower_bound, upper_bound)

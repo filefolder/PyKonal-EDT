@@ -159,7 +159,9 @@ class TraveltimeInventory(object):
                     f"robustness.",
                     stacklevel=2
                 )
-            station_coords = np.asarray(station_coords, dtype=np.float64)
+            station_coords = fields._to_grid_branch(
+                station_coords, min_coords,
+                min_coords + (npts - 1) * node_intervals, field.coord_sys)
 
             # sanity check: traveltime at the station should be ~0. Compare
             # against the time to cross a few nodes at the local apparent
@@ -660,6 +662,8 @@ def clamp_to_grid(coords, lo, hi, vertical_axis):
     datum it happens to nearly every station.
     """
     c = np.asarray(coords, dtype=float).copy()
+    if vertical_axis == 0:               # spherical: (r, theta, phi)
+        c = fields._to_grid_branch(c, lo, hi, "spherical")
     lateral = [i for i in range(3) if i != vertical_axis]
     if any(c[i] < lo[i] or c[i] > hi[i] for i in lateral):
         return None, False
@@ -812,7 +816,7 @@ def _shard_staleness(dirpath, key, velocity_models, max_dist):
         return f"max_dist {stored_md:g}"
 
     vm = velocity_models.get(key[2]) or velocity_models.get(key[2].upper())
-    if not isinstance(vm, str):
+    if not isinstance(vm, (str, os.PathLike)):
         return None          # cannot fingerprint an in-memory model
 
     # A shard written after the model file was last touched can only have
@@ -892,7 +896,7 @@ def _build_one_shard(args):
 
         # stamp with the model identity so a later model edit invalidates it
         vm = velocity_models.get(key[2]) or velocity_models.get(key[2].upper())
-        if isinstance(vm, str):
+        if isinstance(vm, (str, os.PathLike)):
             with h5py.File(shard, "r+") as f5:
                 f5.attrs["velocity_model_fingerprint"] = _model_fingerprint(vm)
         return key, None, messages

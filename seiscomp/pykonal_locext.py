@@ -423,10 +423,7 @@ def main():
         if phase and phase[0] in default_pick_error:
             return default_pick_error[phase[0]]          # letter match
         return _default_err_scalar
-    delta_km = cfg.get("search_delta_km", [30.0, 30.0, 15.0])
-    _auto_delta = isinstance(delta_km, str) and delta_km.lower() == "auto"
-    if _auto_delta:
-        delta_km = [50.0, 50.0, 25.0]   # placeholder; recomputed per event
+    delta_km = cfg.get("search_delta_km", "auto")
     delta_t = float(cfg.get("search_delta_t", 10.0))
     # "auto" (the default) draws until the effective sample size is reached;
     # an integer draws exactly that many; 0 skips the uncertainty estimate.
@@ -820,8 +817,7 @@ def main():
         _settings.update(
             method=method, alpha=float(alpha),
             default_pick_error=_default_err_scalar,
-            search_delta_km=("auto" if _auto_delta
-                             else [float(d) for d in delta_km]),
+            search_delta_km=delta_km,
             search_delta_t=delta_t, posterior_nsamples=nsamples,
             posterior_rounds=posterior_rounds, posterior_seed=posterior_seed,
             depth_min=depth_min, depth_max=depth_max,
@@ -988,7 +984,8 @@ def main():
         _ts = posterior.get("time_sigma")
         if _ts is not None and np.isfinite(_ts):
             try:
-                _tq.setUncertainty(_round_out(_ts, "time"))
+                _tq.setUncertainty(_round_out(
+                    _ts * chi_scale(confidence_level, 1), "time"))
             except Exception:
                 pass
     origin.setTime(_tq)

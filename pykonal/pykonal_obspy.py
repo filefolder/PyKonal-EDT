@@ -64,7 +64,7 @@ CONFIG_DEFAULTS = {
     "edt_ot_wt": True,
     "edt_exponent": None,
     "default_pick_error": 0.1,        # scalar, or {"P": 0.08, "S": 0.16}
-    "search_delta_km": [25.0, 25.0, 25.0],
+    "search_delta_km": "auto",        # or [north, east, depth] km
     "search_delta_t": 5.0,
     "depth_min": None,
     "depth_max": None,
@@ -179,6 +179,8 @@ def _settings(config, overrides):
     out["_raw_config"] = raw
     out.update({k: v for k, v in overrides.items() if v is not None})
 
+    if out["search_delta_km"] is None:
+        out["search_delta_km"] = "auto"
     sd = out["search_delta_km"]
     if isinstance(sd, str):
         if sd.lower() != "auto":
@@ -569,9 +571,8 @@ def relocate(event,
         (the default) means "use the config", where an absent key gives
         1000 km and an explicit null gives no limit. Pass float("inf") to
         ask for no limit from here.
-    fixed_depth : float, pin the depth (km). A zero-width depth bound, so the
-        depth axis is not searched. The reported depth uncertainty is kept:
-        it becomes the posterior spread about the pinned value.
+    fixed_depth : float, hold the depth (km) to within
+        fixed_depth_tolerance_km (default 2 km) of this value.
     log : callable, optional. Receives the sizing diagnostics the SeisComP
         locator writes to its log (box sizing, floors, cap, depth clamp,
         search-edge warnings). Defaults to discarding them; pass `print` or

@@ -39,6 +39,7 @@ cdef class EQLocator(object):
     cdef object                  cy_tt_box_min
     cdef object                  cy_tt_box_max
     cdef object                  cy_tt_box_keys
+    cdef object                  cy_tt_held
 
     cpdef constants.BOOL_t add_arrivals(EQLocator self, dict arrivals)
     cpdef constants.BOOL_t add_residual_rvs(EQLocator self, dict residua_rvs)

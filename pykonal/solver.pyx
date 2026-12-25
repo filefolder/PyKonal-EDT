@@ -702,7 +702,9 @@ class PointSourceSolver(EikonalSolver):
         # with respect to the near-field coordinate system.
         if self.coord_sys == "cartesian":
             r0 = np.sqrt(np.sum(np.square(self.src_loc)))
-            t0 = np.pi - np.arccos(self.src_loc[2]/ r0)
+            # arctan2, not arccos(z / r0): the source may be at the origin
+            t0 = np.pi - np.arctan2(np.hypot(self.src_loc[0], self.src_loc[1]),
+                                    self.src_loc[2])
             p0 = (np.arctan2(self.src_loc[1], self.src_loc[0]) + np.pi) % (2 * np.pi)
         else:
             r0 = self.src_loc[0]
@@ -718,15 +720,16 @@ class PointSourceSolver(EikonalSolver):
 
         # sph2sph returns phi in (-pi, pi], but a spherical grid may also be stored in [0, 2pi)
         # (e.g. a model crossing the 180 deg meridian, or lying wholly east of it).
-        # Wrap phi into the far-field grid's own range, [min_phi, min_phi + 2pi), or every node past pi would fall
-        # outside the grid and get no velocity (NaN). Periodic grids accept any phi already.
+        # Move phi to the turn nearest the middle of the far-field grid, or every node past pi would fall outside it
+        # and get no velocity (NaN). Not [min_phi, min_phi + 2pi): a node just west of the grid would land beyond its
+        # east face and be given the velocity there. Periodic grids accept any phi already.
         if (
             self.coord_sys == "spherical"
             and not self.vv.iax_isperiodic[2]
             and not self.vv.iax_isnull[2]
         ):
-            pmin = self.vv.min_coords[2]
-            nodes[..., 2] = pmin + np.mod(nodes[..., 2] - pmin, 2 * np.pi)
+            pmid = 0.5 * (self.vv.min_coords[2] + self.vv.max_coords[2])
+            nodes[..., 2] = pmid + np.mod(nodes[..., 2] - pmid + np.pi, 2 * np.pi) - np.pi
 
         # Near-field nodes outside the far-field grid take the velocity at
         # the nearest point inside it (coordinates clamped onto the grid).

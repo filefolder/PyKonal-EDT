@@ -19,6 +19,8 @@ bit streams are not identical to SciPy's, but the points are a valid
 randomised Sobol net with the same equidistribution properties.
 
 """
+from functools import lru_cache
+
 import numpy as np
 
 NBITS = 30
@@ -37,8 +39,10 @@ _JOE_KUO = (
 MAX_DIM = 1 + len(_JOE_KUO)
 
 
+@lru_cache(maxsize=None)
 def _direction_numbers(dim):
-    """(dim, NBITS) uint64 direction numbers V[j, k] = m_k << (NBITS - 1 - k)."""
+    """(dim, NBITS) uint64 direction numbers V[j, k] = m_k << (NBITS - 1 - k).
+    Shared between calls: do not modify."""
     V = np.zeros((dim, NBITS), dtype=np.uint64)
     for k in range(NBITS):
         V[0, k] = np.uint64(1) << np.uint64(NBITS - 1 - k)
@@ -53,6 +57,7 @@ def _direction_numbers(dim):
             m.append(new)
         for k in range(NBITS):
             V[j, k] = np.uint64(m[k]) << np.uint64(NBITS - 1 - k)
+    V.flags.writeable = False
     return V
 
 

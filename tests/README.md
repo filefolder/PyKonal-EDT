@@ -26,6 +26,7 @@ temporary directory, so it can run from any directory and in parallel.
 | `test_posterior.py` | posterior sampling, ESS growth, mode- vs mean-centred covariance |
 | `test_relocate.py` | the shared driver in auto mode: search, sizing, outliers, fixed depth, sample count |
 | `test_obspy.py` | the ObsPy driver end to end (skipped without ObsPy) |
+| `test_robustness.py` | bad picks, searches off the grids, models crossing the date line, sources on grid corners and faces |
 | `test_calibration.py` | coverage of the reported uncertainty on synthetic events through the auto pipeline; slow: the harnesses in `validation/` |
 
 ## Regression tests for fixed defects

@@ -213,6 +213,14 @@ def test_keyword_arguments_override_the_config(picks, inv, cfg_file):
     assert o.depth_errors.uncertainty > 0
 
 
+@pytest.mark.parametrize("extra", [{}, {"search_delta_km": None}])
+def test_the_search_box_is_automatic_by_default(site, picks, inv, extra):
+    msgs = []
+    P.relocate(make_event(picks), {"traveltime_dir": site["tt_dir"], **extra},
+               station_inventory=inv, log=msgs.append)
+    assert any("search box (auto)" in m for m in msgs), msgs
+
+
 def test_auto_search_box(site, picks, inv):
     cfg = {"traveltime_dir": site["tt_dir"], "search_delta_km": "auto",
            "depth_min": -3.0, "depth_max": 40.0, "auto_search_k_sigma": 4.0,

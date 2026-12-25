@@ -329,6 +329,23 @@ def relocate(locator, transform, arrivals, pick_errors, stations, initial,
     seed = None if seed is None else int(seed)
     tol_km = float(_setting(settings, "fixed_depth_tolerance_km"))
     depth_min, depth_max = settings.get("depth_min"), settings.get("depth_max")
+    if not np.all(np.isfinite(np.asarray(initial, dtype=float))):
+        raise RelocationError(f"the starting location is not finite: {initial}")
+    # One non-finite pick would make the whole likelihood NaN.
+    unusable = sorted(k for k, v in arrivals.items() if not np.isfinite(v))
+    if unusable:
+        say(f"{len(unusable)} arrival(s) have no valid time and are ignored: "
+            + ", ".join(".".join(k) for k in unusable), "warning")
+        for k in unusable:
+            arrivals.pop(k)
+            pick_errors.pop(k, None)
+    no_error = sorted(k for k, v in pick_errors.items() if not v > 0)
+    if no_error:
+        say(f"{len(no_error)} pick uncertainties are not positive numbers; "
+            f"using {default_err:g} s: "
+            + ", ".join(".".join(k) for k in no_error), "warning")
+        for k in no_error:
+            pick_errors.pop(k)           # the locator applies the default
     if len(arrivals) < 4:
         raise RelocationError(f"only {len(arrivals)} arrivals, need at least 4")
 
@@ -407,6 +424,13 @@ def relocate(locator, transform, arrivals, pick_errors, stations, initial,
         if from_grid:
             detail(f"depth search limited to the traveltime grids: "
                    f"{depth_min:.1f} to {depth_max:.1f} km")
+    if (depth_min is not None and depth_max is not None
+            and float(depth_min) > float(depth_max)):
+        raise RelocationError(f"depth_min ({depth_min} km) is greater than "
+                              f"depth_max ({depth_max} km)")
+    if not auto and not all(v > 0 for v in search_delta_km):
+        raise RelocationError(f"search_delta_km must be positive, got "
+                              f"{search_delta_km}")
     if auto:
         box = sizing.size_auto_box(
             locator, transform, initial_grid, delta_t,
@@ -441,6 +465,13 @@ def relocate(locator, transform, arrivals, pick_errors, stations, initial,
     soln = _locate(locator, initial_grid, delta_full, alpha, method, box.bounds)
     residuals = _residuals_all(locator, soln, arrivals, pick_errors,
                                solve_arrivals, read_lo, read_hi)
+    n_fit = sum(k in residuals for k in solve_arrivals)
+    if n_fit < 4:
+        raise RelocationError(
+            f"only {n_fit} arrival(s) have a traveltime anywhere near a "
+            f"solution, need at least 4: the search box (start "
+            f"{lat0:.2f}, {lon0:.2f}, {dep0:.1f} km) lies outside the "
+            f"traveltime grids")
 
     # ---- 6. outlier rejection
     # EDT already down-weights inconsistent picks when locating, but they

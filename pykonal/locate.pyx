@@ -83,6 +83,7 @@ cdef class EQLocator(object):
         self.cy_edge_axes = None
         self.cy_tt_box_min = None
         self.cy_tt_box_max = None
+        self.cy_tt_held = (None, None)
         self.cy_tt_box_keys = None
         self.cy_traveltime_inventory = None
         inventory = _inventory.TraveltimeInventory(traveltime_inventory, mode="r")
@@ -161,6 +162,7 @@ cdef class EQLocator(object):
     @arrivals.setter
     def arrivals(self, value: dict):
         self.cy_arrivals = value
+        self.cy_keys = None
 
     @property
     def coord_sys(self) -> str:
@@ -244,6 +246,7 @@ cdef class EQLocator(object):
     @traveltimes.setter
     def traveltimes(self, value: dict):
         self.cy_traveltimes = value
+        self.cy_keys = None
         
     @property
     def vs(self) -> object:
@@ -415,6 +418,14 @@ cdef class EQLocator(object):
         if self._tt_cache_covers(requested, min_coords, max_coords, strict=strict):
             return True
 
+        box_lo = None if min_coords is None else np.array(min_coords, dtype=np.float64)
+        box_hi = None if max_coords is None else np.array(max_coords, dtype=np.float64)
+        # Ask for a hair more, so that a field ending short of the request
+        # on some side can only mean its grid ends there (see _held_box).
+        if min_coords is not None and max_coords is not None:
+            hair = 1e-6 * (box_hi - box_lo)
+            min_coords, max_coords = box_lo - hair, box_hi + hair
+
         inventory = self.cy_traveltime_inventory
         self.cy_traveltimes = {}
         dropped = []
@@ -444,10 +455,11 @@ cdef class EQLocator(object):
         # Record what is now in memory. Keys include the ones with no grid
         # in the inventory: they are permanently absent, and leaving them
         # out would make every later call miss and re-read.
-        self.cy_tt_box_min = (None if min_coords is None
-                              else np.array(min_coords, dtype=np.float64))
-        self.cy_tt_box_max = (None if max_coords is None
-                              else np.array(max_coords, dtype=np.float64))
+        self.cy_tt_box_min = box_lo
+        self.cy_tt_box_max = box_hi
+        self.cy_tt_held = self._held_box(
+            None if min_coords is None else np.asarray(min_coords),
+            None if max_coords is None else np.asarray(max_coords))
         self.cy_tt_box_keys = requested
 
         # traveltime grids changed; flattened workspace is stale
@@ -455,6 +467,30 @@ cdef class EQLocator(object):
         self.cy_tt_fields = None
 
         return True
+
+
+    def _held_box(self, min_coords, max_coords):
+        """
+        (lo, hi) of the volume the loaded fields answer for: the box read,
+        unbounded on each side where every grid ended inside it.
+        """
+        fields_ = list(self.cy_traveltimes.values())
+        # longitude is left alone: fields may sit on another turn of it
+        n_ax = 2 if self.cy_coord_sys == "spherical" else 3
+        out = []
+        for c, sign, name in ((min_coords, -1.0, "min_coords"),
+                              (max_coords, 1.0, "max_coords")):
+            if c is None:
+                out.append(None)
+                continue
+            c = np.array(c, dtype=np.float64)
+            if fields_:
+                ends = np.array([getattr(f, name) for f in fields_])
+                short = np.all(sign * (c - ends) > 0, axis=0)
+                short[n_ax:] = False
+                c[short] = sign * np.inf
+            out.append(c)
+        return tuple(out)
 
 
     def _tt_cache_covers(self, requested, min_coords, max_coords,
@@ -475,10 +511,10 @@ cdef class EQLocator(object):
         if not requested <= self.cy_tt_box_keys:
             return False
 
-        for cached, req, lower in (
-            (self.cy_tt_box_min, min_coords, True),
-            (self.cy_tt_box_max, max_coords, False),
-        ):
+        held = ((self.cy_tt_box_min, self.cy_tt_box_max) if strict
+                else self.cy_tt_held)
+        for cached, req, lower in ((held[0], min_coords, True),
+                                   (held[1], max_coords, False)):
             if cached is None and req is None:
                 continue                      # whole-grid read both times
             if strict:
@@ -515,6 +551,7 @@ cdef class EQLocator(object):
         """
         self.cy_tt_box_min = None
         self.cy_tt_box_max = None
+        self.cy_tt_held = (None, None)
         self.cy_tt_box_keys = None
         return True
 
@@ -551,8 +588,9 @@ cdef class EQLocator(object):
     def _set_variance_reference(self, hypo_xyz):
         """
         Fix the traveltimes the alpha (model-error) variance term uses,
-        s^2 = pick_error^2 + (alpha * tt)^2, at hypo_xyz -- the search's
-        starting point -- for every likelihood evaluation that follows.
+        s^2 = pick_error^2 + (alpha * tt)^2, at hypo_xyz for every
+        likelihood evaluation that follows. hypo_xyz=None goes back to
+        using each trial point's own traveltimes.
 
         If s^2 is instead evaluated at each trial point, the likelihood
         depends on position through the variances themselves, not only
@@ -560,16 +598,17 @@ cdef class EQLocator(object):
         with shorter traveltimes, and the misfit term exp(-r^2/2v) favours
         longer ones once picks are noisy. Either biases the location (by
         ~0.5-1 km in depth on a surface array, even for perfect picks).
-        Over a search box a few km across, the variances barely change, so
-        holding them at the start removes the bias without changing the
-        weighting. Arrivals with no traveltime there fall back to the trial
-        point's.
+
+        The reference has to be the solution, not the search's starting
+        point: the start can be tens of km away, and weights taken there
+        make the location depend on it. locate() therefore iterates.
+        Arrivals with no traveltime at hypo_xyz use the trial point's.
         """
         if self.cy_keys is None:
             self._prepare_workspace()
         n = len(self.cy_keys)
         self.cy_tt_ref = np.full(n, NAN, dtype=np.float64)
-        if n == 0:
+        if n == 0 or hypo_xyz is None:
             return
         self._fill_traveltimes(np.ascontiguousarray(hypo_xyz[:3], dtype=np.float64))
         ref = np.asarray(self.cy_tt_work, dtype=np.float64).copy()
@@ -638,8 +677,8 @@ cdef class EQLocator(object):
             p_ab  = exp(-0.5 * r_ab^2 / v_ab) / sqrt(v_ab)
             L     = sum_ab p_ab
 
-        tt in s^2 is taken at the search's starting point when locate() has
-        set it (see _set_variance_reference), not at the trial point.
+        tt in s^2 is held at the solution once locate() has one (see
+        _set_variance_reference), not taken at the trial point.
 
         and the returned log-likelihood is
 
@@ -975,8 +1014,26 @@ cdef class EQLocator(object):
         )
 
         if method == "edt":
-            self._set_variance_reference(initial)
-            return self._locate_edt(initial, min_coords, max_coords)
+            # Locate with each trial point's own variances, which owes
+            # nothing to the start; then fix the variances at the solution
+            # and search once more, in case that favours another peak. From
+            # there the peak only shifts slightly, so a polish follows it.
+            self._set_variance_reference(None)
+            soln = self._locate_edt(initial, min_coords, max_coords)
+            if self.cy_alpha > 0:
+                self._set_variance_reference(soln)
+                soln = self._locate_edt(soln, min_coords, max_coords)
+                km = self._metric_scale(soln)
+                for _ in range(10):
+                    self._set_variance_reference(soln)
+                    x = np.ascontiguousarray(soln[:3])
+                    x = self._polish_edt(x, self.edt(x), np.full(3, 0.5),
+                                         min_coords[:3], max_coords[:3])
+                    moved = np.linalg.norm((x - soln[:3]) * km)
+                    soln = np.append(x, self.origin_time(x))
+                    if moved < 0.02:
+                        break
+            return soln
 
 
         # === The rest is for the L1 solver only ===
@@ -1091,11 +1148,21 @@ cdef class EQLocator(object):
         k = int(np.argmin(F))
         best_x, best_f = X[k].copy(), float(F[k])
 
-        # Local polish, in kilometres about the sampled mode. The grid's own
-        # coordinates mix km with radians, in which one step size or one
-        # tolerance cannot mean the same thing on every axis.
-        y_lo, y_hi = (lo0 - best_x) * km, (hi0 - best_x) * km
-        half = np.maximum(0.5 * (hi - lo) * km, 0.05)
+        hypo = self._polish_edt(best_x, best_f, 0.5 * (hi - lo) * km, lo0, hi0)
+        return np.append(hypo, self.origin_time(hypo))
+
+
+    def _polish_edt(self, best_x, best_f, half_km, lo0, hi0):
+        """
+        Nelder-Mead from best_x (misfit best_f) with first steps half_km,
+        inside [lo0, hi0]. Runs in kilometres: the grid's own coordinates
+        mix km with radians, in which one step size or one tolerance cannot
+        mean the same thing on every axis.
+        """
+        km = self._metric_scale(best_x)
+        y_lo = np.minimum((lo0 - best_x) * km, 0.0)
+        y_hi = np.maximum((hi0 - best_x) * km, 0.0)
+        half = np.maximum(half_km, 0.05)
         simplex = np.zeros((4, 3))
         for ax in range(3):
             step = half[ax] if half[ax] <= y_hi[ax] else -half[ax]
@@ -1116,11 +1183,7 @@ cdef class EQLocator(object):
             hypo = np.clip(best_x + np.asarray(polished.x) / km, lo0, hi0)
         else:
             hypo = best_x
-        hypo = np.ascontiguousarray(hypo, dtype=np.float64)
-
-        t0 = self.origin_time(hypo)
-
-        return np.append(hypo, t0)
+        return np.ascontiguousarray(hypo, dtype=np.float64)
 
 
     def _median_slowness(self, x, km):
@@ -1463,6 +1526,8 @@ cdef class EQLocator(object):
         # variance (see edt_log_likelihood), never added to it: the residual
         # variance already contains pick and model error.
         saved_floor = self.cy_variance_floor
+        # same variances as locate(): held at the solution
+        self._set_variance_reference(hypocenter)
         try:
             if self._fill_traveltimes(hypocenter) >= 2:
                 tt = np.asarray(self.cy_tt_work)

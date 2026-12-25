@@ -55,6 +55,9 @@ DEFAULT_COMPRESS_KWARGS = types.MappingProxyType({
 })
 
 
+cdef constants.REAL_t TWO_PI = 6.283185307179586
+
+
 cdef class Field3D(object):
     """
     Base class for representing generic 3D fields.
@@ -571,6 +574,19 @@ def resample_path(path, coord_sys, spacing):
     return out
 
 
+def _to_grid_branch(point, min_coords, max_coords, coord_sys):
+    """
+    Copy of a (3,) spherical point with longitude moved by whole turns to the
+    turn nearest the grid's own range. A grid crossing the date line is
+    stored in [0, 2 pi) while geographic conversions give (-pi, pi].
+    """
+    out = np.array(point, dtype=np.float64)
+    if coord_sys == "spherical":
+        mid = 0.5 * (float(min_coords[2]) + float(max_coords[2]))
+        out[2] -= 2 * np.pi * np.round((out[2] - mid) / (2 * np.pi))
+    return out
+
+
 cdef class ScalarField3D(Field3D):
     """
     Class for representing 3D scalar fields.
@@ -719,6 +735,7 @@ cdef class ScalarField3D(Field3D):
         step_size = self.step_size
         grad      = self.gradient
 
+        end = _to_grid_branch(end, self.min_coords, self.max_coords, coord_sys)
         for idx in range(3):
             ray.push_back(end[idx])
 
@@ -786,7 +803,8 @@ cdef class ScalarField3D(Field3D):
         memcpy(&ray_np[0], ray.data(), ray.size() * sizeof(constants.REAL_t))
         path = np.flipud(ray_np.reshape(-1,3))
         if start is not None:
-            start_np = np.asarray(start, dtype=constants.DTYPE_REAL).reshape(1, 3)
+            start_np = _to_grid_branch(
+                start, self.min_coords, self.max_coords, coord_sys).reshape(1, 3)
             if _path_lengths(np.vstack([start_np, path[:1]]), coord_sys)[0] > 0:
                 path = np.vstack([start_np, path])
             else:
@@ -832,7 +850,12 @@ cdef class ScalarField3D(Field3D):
                 (pt_iax < self.cy_min_coords[iax] or pt_iax > self.cy_max_coords[iax])
                 and not self.cy_iax_isnull[iax]
             ):
-                return null
+                # longitude may be given on the other turn (-179 for 181)
+                if iax != 2 or self.cy_coord_sys != "spherical":
+                    return null
+                pt_iax += TWO_PI if pt_iax < self.cy_min_coords[2] else -TWO_PI
+                if pt_iax < self.cy_min_coords[2] or pt_iax > self.cy_max_coords[2]:
+                    return null
 
             idx[iax]   = (pt_iax - self.cy_min_coords[iax]) / self.cy_node_intervals[iax]
             if self.cy_iax_isnull[iax]:
@@ -1274,6 +1297,18 @@ def read_hdf(path, min_coords=None, max_coords=None):
         if max_coords is not None:
             max_coords = np.array(max_coords)
 
+        if str(_coord_sys).lower() == "spherical" and not _closed_phi:
+            # move the box to the grid's own turn of longitude
+            _given = [c[2] for c in (min_coords, max_coords) if c is not None]
+            if _given:
+                _mid = _min_coords[2] + 0.5 * (_npts[2] - 1) * _node_intervals[2]
+                _turn = 2 * np.pi * np.round((np.mean(_given) - _mid) / (2 * np.pi))
+                if _turn != 0:
+                    if min_coords is not None:
+                        min_coords[2] -= _turn
+                    if max_coords is not None:
+                        max_coords[2] -= _turn
+
         if min_coords is not None and max_coords is not None:
             if np.any(min_coords >= max_coords):
                 raise(ValueError("All values of min_coords must satisfy min_coords < max_coords."))
@@ -1282,7 +1317,10 @@ def read_hdf(path, min_coords=None, max_coords=None):
             idx_start = (min_coords - _min_coords) / _node_intervals
             idx_start = np.floor(idx_start)
             idx_start = idx_start.astype(np.int32)
-            idx_start = np.clip(idx_start, 0, _npts - 1)
+            # At least two nodes on every axis that has them: a single node
+            # makes the axis null, and a null axis has a value everywhere, so
+            # a box off the grid would read as covered by its edge.
+            idx_start = np.clip(idx_start, 0, np.maximum(_npts - 2, 0))
 
         else:
             idx_start = np.array([0, 0, 0])
@@ -1291,7 +1329,7 @@ def read_hdf(path, min_coords=None, max_coords=None):
             idx_end = (max_coords - _min_coords) / _node_intervals
             idx_end = np.ceil(idx_end) + 1
             idx_end = idx_end.astype(np.int32)
-            idx_end = np.clip(idx_end, idx_start + 1, _npts)
+            idx_end = np.clip(idx_end, np.minimum(idx_start + 2, _npts), _npts)
 
         else:
             idx_end = _npts
