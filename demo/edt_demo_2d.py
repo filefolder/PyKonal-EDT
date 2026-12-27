@@ -24,10 +24,9 @@ Interaction
                             that station's pick offset, pick noise and
                             assumed error (reset puts it back on the
                             global values)
-    drag a residual bar     shift that station's pick by the amount dragged
-                            (its pick offset); the event is relocated on
-                            release, so the bar settles where the new
-                            solution puts it, not exactly where dropped
+    drag a pick-error bar   add that much to the station's pick (its pick
+                            offset); the bar stays where dropped and the
+                            event is relocated on release
     locator grid            set its horizontal and vertical node spacing,
                             then press "rebuild grids". The synthetic picks
                             always come from a fine reference grid, so a
@@ -45,7 +44,12 @@ What to look at
     station colours         green: global errors; orange: its own noise or
                             assumed error; red: a pick offset (outlier)
                             applied; white: switched off
-    residual panel          observed - predicted at the solution, per station
+    pick-error panel        bars: observed - predicted at the TRUE
+                            hypocenter and origin time, in the locator's
+                            model: the noise, offset, model error and grid
+                            error in each pick (green: late, red: early).
+                            dots: residuals at the reported hypocenter,
+                            what is left after the solution absorbs part
 
 Things to try
     - switch off stations on one side: the cloud stretches away from them
@@ -56,7 +60,9 @@ Things to try
       uses a faster or slower one. The cloud shifts (bias) without growing;
       only alpha (error proportional to traveltime) widens it to match.
     - give one station a pick offset (an outlier): EDT shrugs off one bad
-      pick; watch its residual.
+      pick; its dot stays out with the bar. Small offsets are absorbed by
+      the solution instead (the dot stays near zero), and with only a few
+      stations even large ones are.
     - give one station a large pick noise but leave its assumed error
       small: one overconfident station drags the solution.
     - set the locator grid to 5 km horizontally and 1 km vertically: the
@@ -254,6 +260,7 @@ def station_colour(cfg, i, on):
 
 
 STATION_DEFAULT, STATION_OWN, STATION_OFFSET = "#1a9850", "#fd8d3c", "#d73027"
+LATE_COLOUR, EARLY_COLOUR = "#1a9850", "#d73027"    # pick-error bars, by sign
 
 
 class Demo:
@@ -298,8 +305,15 @@ class Demo:
                              + station_value(c, "offset", i))
             errors[key] = station_value(c, "error", i)
 
+        # the error in each pick as the locator sees it at the true
+        # hypocenter and origin time: noise + offset + model and grid error
+        grid = self.locator_section()
+        pick_error = {("XX", f"S{i:02d}", "P"):
+                      arrivals[("XX", f"S{i:02d}", "P")]
+                      - c["origin_time"] - float(grid.fields[i].value(ev))
+                      for i in used}
         out = dict(event=ev, used=used, arrivals=arrivals, rays={}, ok=False,
-                   grid=self.locator_section())
+                   grid=grid, pick_error=pick_error)
         for i in used:
             # start exactly at the station (the trace itself stops within
             # about half a node of it)
@@ -524,23 +538,31 @@ def draw(demo, fig, axes, r):
             f"    error {err:.2f} km\n"
             f"1-sigma x {sx_:.2f} km, depth {sz_:.2f} km    origin time "
             f"{sol[3] - c['origin_time']:+.2f} s    rms {rms:.3f} s    ESS {post['ess']:.0f}")
-        keys = sorted(r["residuals"])
-        idx = [int(k[1][1:]) for k in keys]
-        vals = [r["residuals"][k] for k in keys]
-        cols = [station_colour(c, i, True) for i in idx]
-        axes["bars"] = axr.bar([f"S{i}" for i in idx], vals, color=cols,
-                               edgecolor=["k" if i == demo.selected else "none"
-                                          for i in idx])
-        axes["bar_station"] = idx
-        lim = max(0.3, 1.2 * max(abs(v) for v in vals))
-        axr.set_ylim(-lim, lim)
     else:
         axes["summary"].set_text(r.get("message", ""))
-        axes["bars"], axes["bar_station"] = None, []
+    keys = sorted(r["pick_error"])
+    idx = [int(k[1][1:]) for k in keys]
+    vals = [r["pick_error"][k] for k in keys]
+    axes["bar_station"] = idx
+    axes["bars"] = None
+    if keys:
+        axes["bars"] = axr.bar(
+            [f"S{i}" for i in idx], vals,
+            color=[LATE_COLOUR if v >= 0 else EARLY_COLOUR for v in vals],
+            edgecolor=["k" if i == demo.selected else "none" for i in idx])
+        top = max(abs(v) for v in vals)
+        if r.get("ok"):
+            res = [r["residuals"][k] for k in keys]
+            axr.plot(range(len(keys)), res, "o", ms=5, mfc="k", mec="w",
+                     zorder=5)
+            top = max(top, max(abs(v) for v in res))
+        lim = max(0.3, 1.2 * top)
+        axr.set_ylim(-lim, lim)
     axr.axhline(0, color="k", lw=0.6)
-    axr.set_ylabel("residual (s)")
-    axr.set_title("residuals: observed - predicted at the reported hypocenter "
-                  "(drag a bar)", fontsize=9)
+    axr.set_ylabel("seconds")
+    axr.set_title("bars: pick error, observed - predicted at the true "
+                  "hypocenter (drag a bar);  dots: residual at the reported "
+                  "hypocenter", fontsize=9)
     axr.tick_params(labelsize=8)
     fig.canvas.draw_idle()
 
@@ -713,7 +735,7 @@ def make_figure(demo, interactive):
 
     for key, label in (("node_x", "horizontal node (km)"),
                        ("node_z", "vertical node (km)")):
-        sl = slider(y, label, 0.25, 5.0, c[key], 0.25)
+        sl = slider(y, label, 0.5, 10.0, c[key], 0.5)
 
         def on(val, key=key):
             pending[key] = float(val)
@@ -786,8 +808,10 @@ def make_figure(demo, interactive):
         update()
     fig.canvas.mpl_connect("button_press_event", on_click)
 
-    # ---- drag a residual bar = add that much to the station's pick
+    # ---- drag a pick-error bar = add that much to the station's pick
     axr = axes["residuals"]
+    off_lo, off_hi = next((lo, hi) for w, _l, lo, hi, _s in STATION_SLIDERS
+                          if w == "offset")
     drag = {}
 
     def on_bar_press(event):
@@ -798,20 +822,32 @@ def make_figure(demo, interactive):
         if not 0 <= k < len(axes["bar_station"]) or abs(event.xdata - k) > 0.45:
             return
         i = axes["bar_station"][k]
-        bar = axes["bars"][k]
-        drag.update(i=i, bar=bar, y0=float(event.ydata), h0=bar.get_height(),
+        # pixels -> seconds as at the press, so the scale cannot shift
+        # under the mouse during the drag
+        to_s = axr.transData.inverted().frozen()
+        label = axr.text(k + 0.45, 0.0, "", fontsize=8, va="center", zorder=6,
+                         bbox=dict(fc="w", ec="none", alpha=0.8, pad=1))
+        drag.update(i=i, k=k, bar=axes["bars"][k], h0=axes["bars"][k].get_height(),
+                    label=label,
+                    to_s=to_s, y0=to_s.transform((event.x, event.y))[1],
+                    px=abs(to_s.transform((0, 1))[1] - to_s.transform((0, 0))[1]),
                     offset0=station_value(c, "offset", i))
-
-    def ydata(event):
-        """Mouse height in residual units, also outside the panel."""
-        return axr.transData.inverted().transform((event.x, event.y))[1]
 
     def on_bar_move(event):
         if not drag:
             return
-        delta = float(ydata(event)) - drag["y0"]
-        drag["bar"].set_height(drag["h0"] + delta)
-        drag["delta"] = delta
+        y = drag["to_s"].transform((event.x, event.y))[1]
+        new = float(np.clip(drag["offset0"] + y - drag["y0"], off_lo, off_hi))
+        drag["new"] = new
+        h = drag["h0"] + new - drag["offset0"]
+        drag["bar"].set_height(h)
+        drag["bar"].set_color(LATE_COLOUR if h >= 0 else EARLY_COLOUR)
+        drag["bar"].set_edgecolor("k")
+        lo, hi = axr.get_ylim()                 # the panel rescales on release
+        pad = 0.06 * (hi - lo)
+        drag["label"].set_position((drag["k"] + 0.45,
+                                    min(max(h, lo + pad), hi - pad)))
+        drag["label"].set_text(f"offset {new:+.2f} s")
         fig.canvas.draw_idle()
 
     def on_bar_release(event):
@@ -819,13 +855,15 @@ def make_figure(demo, interactive):
             return
         if event.x is not None and event.y is not None:
             on_bar_move(event)
-        i, delta = drag["i"], drag.get("delta", 0.0)
-        offset = round(float(drag["offset0"] + delta), 2)
+        i, offset0, px = drag["i"], drag["offset0"], drag["px"]
+        offset = round(drag.get("new", offset0), 2)
         drag.clear()
-        if abs(delta) < 0.005:
-            fig.canvas.draw_idle()
+        if abs(offset) <= max(0.02, 4 * px):    # snap back to no offset
+            offset = 0.0
+        if offset == round(offset0, 2):
+            draw(demo, fig, axes, state["r"])   # put the handle back
             return
-        if abs(offset) <= 0.02:                 # snap back to no offset
+        if offset == 0.0:
             c["station_offset"].pop(i, None)
         else:
             c["station_offset"][i] = offset
