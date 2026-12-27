@@ -13,9 +13,9 @@ Everything is computed by the real code: FMM traveltime grids
 (EQLocator.sample_posterior). The slice is a cartesian grid three nodes
 thick, with stations and events on its centre plane.
 
-    python examples/edt_demo_2d.py                     # interactive window
-    python examples/edt_demo_2d.py --save demo.png     # one picture, no window
-    python examples/edt_demo_2d.py --set event_x=30 --set pick_noise=0.3
+    python demo/edt_demo_2d.py                     # interactive window
+    python demo/edt_demo_2d.py --save demo.png     # one picture, no window
+    python demo/edt_demo_2d.py --set event_x=30 --set pick_noise=0.3
 
 Interaction
     click in the section    move the earthquake there

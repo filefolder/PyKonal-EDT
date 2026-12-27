@@ -15,4 +15,5 @@ from . import heapq
 from . import inventory
 from . import locate
 from . import solver
+from . import phases
 from . import stats

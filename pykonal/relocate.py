@@ -39,7 +39,8 @@ import numpy as np
 from . import sizing
 
 __all__ = ["RelocationError", "Relocation", "DEFAULTS", "relocate",
-           "FIRST_ARRIVAL_PHASES", "normalize_phase_map", "map_phase",
+           "FIRST_ARRIVAL_PHASES", "LATER_PHASES", "normalize_phase_map",
+           "map_phase",
            "low_ess_message", "ESS_MIN", "ESS_TARGET",
            "resolve_posterior_nsamples"]
 
@@ -151,6 +152,14 @@ def low_ess_message(ess, nsamples, mcse=None, auto=False):
 # SmS), core phases, Lg, Rg, T -- arrive seconds late and must not be used.
 # Matching is EXACT and case-sensitive: lowercase p/s (used by some agencies
 # for local direct phases) are accepted while pP/sP are not.
+# Later phases that must never be read from a first-arrival table, even
+# through phase_map: the bounced phases pykonal.phases traces, and others.
+LATER_PHASES = frozenset({
+    "PP", "SS", "pP", "sS", "PcP", "ScS",          # pykonal.phases
+    "PS", "SP", "sP", "pS", "PcS", "ScP", "PPP", "SSS",
+    "PKP", "PKIKP", "PKiKP", "SKS", "SKKS", "Pdiff", "Sdiff",
+    "PmP", "SmS"})
+
 FIRST_ARRIVAL_PHASES = {
     "P": "P", "Pg": "P", "Pn": "P", "Pb": "P", "P*": "P", "p": "P",
     "S": "S", "Sg": "S", "Sn": "S", "Sb": "S", "S*": "S", "s": "S",
@@ -180,6 +189,12 @@ def normalize_phase_map(phase_map):
         if gp not in ("P", "S"):
             raise ValueError(f"phase_map[{label!r}] = {grid_phase!r}: must "
                              f"be \"P\", \"S\" or null")
+        if str(label).strip() in LATER_PHASES:
+            raise ValueError(
+                f"phase_map[{label!r}] = {grid_phase!r}: {label} is a later "
+                f"phase with its own path (pykonal.phases), not a first "
+                f"arrival; mapping it to the {gp} table would treat it as a "
+                f"direct {gp}")
         out[str(label).strip()] = gp
     return out
 
